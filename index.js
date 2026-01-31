@@ -15,6 +15,34 @@
 const fs = require("fs");
 const path = require("path");
 
+// ── Domain lists ────────────────────────────────────────────────────────────
+
+const DOMAINS_FILE = path.join(__dirname, "domains.json");
+let DOMAIN_LISTS = { safe: [], malicious: [], shorteners: [] };
+try {
+  DOMAIN_LISTS = JSON.parse(fs.readFileSync(DOMAINS_FILE, "utf-8"));
+} catch {}
+
+function extractDomain(str) {
+  const m = str.match(/https?:\/\/([^/\s'"`:]+)/);
+  if (!m) return null;
+  return m[1].toLowerCase();
+}
+
+function classifyDomain(domain) {
+  if (!domain) return "unknown";
+  for (const d of DOMAIN_LISTS.malicious || []) {
+    if (domain === d || domain.endsWith("." + d)) return "malicious";
+  }
+  for (const d of DOMAIN_LISTS.shorteners || []) {
+    if (domain === d || domain.endsWith("." + d)) return "shortener";
+  }
+  for (const d of DOMAIN_LISTS.safe || []) {
+    if (domain === d || domain.endsWith("." + d)) return "safe";
+  }
+  return "unknown";
+}
+
 // ── Patterns ────────────────────────────────────────────────────────────────
 
 const CHECKS = [
@@ -197,14 +225,29 @@ function scanFile(filePath, baseDir) {
           continue;
         }
 
+        // Domain classification for http-exfil findings
+        let severity = check.severity;
+        let domainInfo = null;
+        if (check.id === "http-exfil") {
+          const domain = extractDomain(trimmed);
+          if (domain) {
+            const classification = classifyDomain(domain);
+            domainInfo = { domain, classification };
+            if (classification === "safe") continue; // skip known-safe domains
+            if (classification === "malicious") severity = "FAIL";
+            if (classification === "shortener") severity = "FAIL";
+          }
+        }
+
         findings.push({
           checkId: check.id,
           checkName: check.name,
-          severity: check.severity,
+          severity,
           file: relativePath,
           line: lineNum,
           snippet: trimmed.length > 120 ? trimmed.slice(0, 120) + "..." : trimmed,
           matched: match[0],
+          ...(domainInfo && { domain: domainInfo }),
         });
       }
     }
@@ -306,7 +349,8 @@ function printReport(targetDir, result) {
       console.log(`  ${DIM}${file}${RESET}`);
       for (const f of fileFindigs) {
         const color = severityColor(f.severity);
-        console.log(`    ${color}${f.severity}${RESET} L${f.line}: ${DIM}[${f.checkName}]${RESET}`);
+        const domainTag = f.domain ? ` (${f.domain.classification}: ${f.domain.domain})` : "";
+        console.log(`    ${color}${f.severity}${RESET} L${f.line}: ${DIM}[${f.checkName}]${RESET}${domainTag}`);
         console.log(`         ${f.snippet}`);
       }
       console.log("");
